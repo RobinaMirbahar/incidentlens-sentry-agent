@@ -1,0 +1,873 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IncidentLens — AI Incident Triage & Sentry Agent Tracing</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'Segoe UI', 'Roboto', 'sans-serif'],
+            mono: ['JetBrains Mono', 'Fira Code', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+          },
+          colors: {
+            surface: {
+              950: '#090b10',
+              900: '#0f1219',
+              850: '#141824',
+              800: '#1a2030',
+              700: '#252e42',
+            },
+            sentry: {
+              purple: '#7553ff',
+              pink: '#ff45a8',
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    body {
+      background-color: #090b10;
+      color: #e2e8f0;
+    }
+    /* Custom subtle scrollbars */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0f1219; }
+    ::-webkit-scrollbar-thumb { background: #252e42; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #3b4766; }
+
+    .markdown-body h1, .markdown-body h2, .markdown-body h3 {
+      font-weight: 600;
+      color: #f8fafc;
+      margin-top: 1rem;
+      margin-bottom: 0.4rem;
+    }
+    .markdown-body h1 { font-size: 1.15rem; }
+    .markdown-body h2 { font-size: 1.02rem; border-bottom: 1px solid #1e293b; padding-bottom: 0.25rem; }
+    .markdown-body h3 { font-size: 0.95rem; color: #cbd5e1; }
+    .markdown-body p { margin-bottom: 0.6rem; line-height: 1.6; color: #cbd5e1; }
+    .markdown-body ul, .markdown-body ol { margin-left: 1.25rem; margin-bottom: 0.65rem; color: #cbd5e1; }
+    .markdown-body ul { list-style-type: disc; }
+    .markdown-body ol { list-style-type: decimal; }
+    .markdown-body li { margin-bottom: 0.25rem; line-height: 1.55; }
+    .markdown-body code {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.82em;
+      background: #1a2030;
+      border: 1px solid #252e42;
+      color: #a5b4fc;
+      padding: 0.1rem 0.35rem;
+      border-radius: 0.25rem;
+    }
+    .markdown-body pre {
+      background: #0b0e14;
+      border: 1px solid #1e293b;
+      border-radius: 0.5rem;
+      padding: 0.75rem 1rem;
+      overflow-x: auto;
+      margin-bottom: 0.75rem;
+    }
+    .markdown-body pre code {
+      background: transparent;
+      border: none;
+      padding: 0;
+      color: #e2e8f0;
+      font-size: 0.8rem;
+    }
+    .markdown-body strong { color: #f8fafc; font-weight: 600; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col font-sans antialiased selection:bg-indigo-500/30 selection:text-indigo-200">
+
+  <!-- Top Header -->
+  <header class="sticky top-0 z-30 border-b border-slate-800/80 bg-surface-950/90 backdrop-blur-md">
+    <div class="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-lg bg-gradient-to-br from-indigo-500 via-purple-500 to-pink-500 flex items-center justify-center shadow-lg shadow-purple-500/20">
+          <svg class="w-5 h-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607zM10.5 7.5v6m3-3h-6" />
+          </svg>
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-base sm:text-lg font-bold tracking-tight text-white">IncidentLens</h1>
+            <span class="hidden sm:inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-purple-500/15 text-purple-300 border border-purple-500/30">
+              Sentry Agent Tracing
+            </span>
+          </div>
+          <p class="text-xs text-slate-400 hidden sm:block">AI Incident Triage · Buggy v1 vs. Optimized v2 Observability Lab</p>
+        </div>
+      </div>
+
+      <!-- Status Badges -->
+      <div class="flex items-center gap-2.5">
+        <div id="sentry-badge" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium bg-surface-850 border border-slate-800 text-slate-300">
+          <span id="sentry-dot" class="w-2 h-2 rounded-full bg-slate-500"></span>
+          <span id="sentry-label">Sentry: Checking…</span>
+        </div>
+        <div id="llm-badge" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium bg-surface-850 border border-slate-800 text-slate-300">
+          <svg class="w-3.5 h-3.5 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z" />
+          </svg>
+          <span id="llm-label">LLM: —</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <div class="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+    <!-- Left Sidebar -->
+    <aside class="lg:col-span-4 xl:col-span-3 flex flex-col gap-5">
+
+      <!-- Scenario Selector -->
+      <section class="bg-surface-900 border border-slate-800/90 rounded-xl p-4">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400">Incident Scenarios</h2>
+          <span class="text-[11px] font-mono text-slate-500">3 fixtures</span>
+        </div>
+        <div id="incidents-list" class="flex flex-col gap-2.5">
+          <!-- Populated dynamically -->
+          <div class="animate-pulse space-y-2.5">
+            <div class="h-24 bg-surface-850 rounded-lg border border-slate-800"></div>
+            <div class="h-24 bg-surface-850 rounded-lg border border-slate-800"></div>
+            <div class="h-24 bg-surface-850 rounded-lg border border-slate-800"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Mode Toggle -->
+      <section class="bg-surface-900 border border-slate-800/90 rounded-xl p-4">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400">Agent Mode</h2>
+          <span id="mode-pill" class="text-[11px] font-mono px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30">buggy</span>
+        </div>
+
+        <!-- Segmented Toggle -->
+        <div class="grid grid-cols-2 p-1 rounded-lg bg-surface-950 border border-slate-800 mb-3">
+          <button id="btn-mode-buggy" type="button" onclick="setMode('buggy')"
+            class="py-2 px-3 rounded-md text-xs font-semibold transition-all flex items-center justify-center gap-1.5 bg-rose-500/20 text-rose-200 border border-rose-500/40 shadow-sm">
+            <span class="w-2 h-2 rounded-full bg-rose-400"></span>
+            Buggy v1
+          </button>
+          <button id="btn-mode-fixed" type="button" onclick="setMode('fixed')"
+            class="py-2 px-3 rounded-md text-xs font-semibold transition-all flex items-center justify-center gap-1.5 text-slate-400 hover:text-slate-200 border border-transparent">
+            <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+            Optimized v2
+          </button>
+        </div>
+
+        <!-- 3 Bugs Explanation -->
+        <div id="mode-explanation" class="text-xs space-y-2 text-slate-400 bg-surface-950/70 border border-slate-800/80 rounded-lg p-3">
+          <p class="font-medium text-rose-300">Buggy v1 reproduces 3 production agent antipatterns:</p>
+          <ul class="space-y-1.5 list-disc list-inside text-[11px] leading-relaxed">
+            <li><span class="text-slate-200 font-medium">Log Dump Explosion:</span> Fetches 400+ raw DEBUG/INFO logs, inflating input tokens ~10x.</li>
+            <li><span class="text-slate-200 font-medium">Silent Retry Loop:</span> Deploy key mismatch (<code class="font-mono text-rose-300">-service</code> vs <code class="font-mono text-emerald-300">-svc</code>) returns empty list, triggering retries.</li>
+            <li><span class="text-slate-200 font-medium">Sequential Staircase:</span> Calls tools one-by-one across turns instead of batching in parallel.</li>
+          </ul>
+        </div>
+
+        <!-- Run Button -->
+        <button id="btn-run-triage" type="button" onclick="runTriage()"
+          class="mt-4 w-full py-2.5 px-4 rounded-lg font-semibold text-sm text-white bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 active:scale-[0.99] transition-all shadow-lg shadow-indigo-500/20 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2">
+          <svg id="run-icon" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.348a1.125 1.125 0 010 1.971l-11.54 6.347a1.125 1.125 0 01-1.667-.985V5.653z" />
+          </svg>
+          <svg id="run-spinner" class="hidden w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+          </svg>
+          <span id="run-btn-text">Run Triage (Buggy v1)</span>
+        </button>
+        <p id="run-timer" class="hidden mt-2 text-center text-[11px] font-mono text-slate-400">Elapsed: 0.0s</p>
+      </section>
+    </aside>
+
+    <!-- Main Content Panel -->
+    <main class="lg:col-span-8 xl:col-span-9 flex flex-col gap-5">
+
+      <!-- Error Banner -->
+      <div id="error-banner" class="hidden rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-200 flex items-start justify-between gap-3">
+        <div class="flex items-start gap-2.5">
+          <svg class="w-5 h-5 text-rose-400 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
+          </svg>
+          <span id="error-text">An error occurred.</span>
+        </div>
+        <button onclick="hideError()" class="text-rose-300 hover:text-white text-xs font-medium">Dismiss</button>
+      </div>
+
+      <!-- Empty State -->
+      <div id="empty-state" class="bg-surface-900 border border-slate-800/90 rounded-xl p-10 text-center flex flex-col items-center justify-center min-h-[420px]">
+        <div class="w-14 h-14 rounded-2xl bg-indigo-500/10 border border-indigo-500/25 flex items-center justify-center mb-4">
+          <svg class="w-7 h-7 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" />
+          </svg>
+        </div>
+        <h3 class="text-lg font-semibold text-white mb-2">Ready to Triage a Production Incident</h3>
+        <p class="text-sm text-slate-400 max-w-lg mb-6 leading-relaxed">
+          Select one of the 3 production incidents on the left, run <span class="text-rose-300 font-medium">Buggy v1</span> to observe token bloat, silent retries, and sequential tool waterfalls, then switch to <span class="text-emerald-300 font-medium">Optimized v2</span> to compare side-by-side.
+        </p>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-2xl w-full text-left">
+          <div class="p-3 rounded-lg bg-surface-950 border border-slate-800">
+            <div class="text-xs font-semibold text-indigo-300 mb-1">1. Trace Waterfall</div>
+            <div class="text-[11px] text-slate-400">OTel-aligned <code class="font-mono text-slate-300">gen_ai.*</code> spans in Sentry.</div>
+          </div>
+          <div class="p-3 rounded-lg bg-surface-950 border border-slate-800">
+            <div class="text-xs font-semibold text-purple-300 mb-1">2. Conversations View</div>
+            <div class="text-[11px] text-slate-400">1-click follow-up reuses <code class="font-mono text-slate-300">conversation_id</code>.</div>
+          </div>
+          <div class="p-3 rounded-lg bg-surface-950 border border-slate-800">
+            <div class="text-xs font-semibold text-emerald-300 mb-1">3. Before vs. After</div>
+            <div class="text-[11px] text-slate-400">Auto-populated KPI comparison table.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Results Container -->
+      <div id="results-container" class="hidden flex flex-col gap-5">
+
+        <!-- Run Header & Trace Pills -->
+        <div class="bg-surface-900 border border-slate-800/90 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5">
+            <span id="result-mode-badge" class="px-2.5 py-1 rounded-md text-xs font-semibold uppercase tracking-wide"></span>
+            <h2 id="result-incident-title" class="text-base font-semibold text-white"></h2>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <!-- Sentry Trace ID Pill -->
+            <button type="button" onclick="copyText('trace-id-val', this)"
+              class="group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-surface-950 border border-slate-800 hover:border-purple-500/50 text-xs font-mono text-slate-300 transition-colors"
+              title="Copy Sentry Trace ID">
+              <span class="text-purple-400 font-sans font-medium">Trace:</span>
+              <span id="trace-id-val" class="max-w-[140px] truncate">—</span>
+              <svg class="w-3.5 h-3.5 text-slate-500 group-hover:text-purple-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+              </svg>
+            </button>
+
+            <!-- Conversation ID Pill -->
+            <button type="button" onclick="copyText('conv-id-val', this)"
+              class="group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-surface-950 border border-slate-800 hover:border-indigo-500/50 text-xs font-mono text-slate-300 transition-colors"
+              title="Copy Conversation ID">
+              <span class="text-indigo-400 font-sans font-medium">Conv:</span>
+              <span id="conv-id-val" class="max-w-[140px] truncate">—</span>
+              <svg class="w-3.5 h-3.5 text-slate-500 group-hover:text-indigo-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- 6 KPI Cards -->
+        <div class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+          <div class="bg-surface-900 border border-slate-800/90 rounded-xl p-3.5">
+            <div class="text-[11px] font-medium uppercase tracking-wider text-slate-400 mb-1">Latency</div>
+            <div id="kpi-latency" class="text-xl font-bold font-mono text-white">—</div>
+          </div>
+          <div class="bg-surface-900 border border-slate-800/90 rounded-xl p-3.5">
+            <div class="text-[11px] font-medium uppercase tracking-wider text-slate-400 mb-1">Input Tokens</div>
+            <div id="kpi-input-tokens" class="text-xl font-bold font-mono text-amber-300">—</div>
+          </div>
+          <div class="bg-surface-900 border border-slate-800/90 rounded-xl p-3.5">
+            <div class="text-[11px] font-medium uppercase tracking-wider text-slate-400 mb-1">Output Tokens</div>
+            <div id="kpi-output-tokens" class="text-xl font-bold font-mono text-sky-300">—</div>
+          </div>
+          <div class="bg-surface-900 border border-slate-800/90 rounded-xl p-3.5">
+            <div class="text-[11px] font-medium uppercase tracking-wider text-slate-400 mb-1">Tool Calls</div>
+            <div id="kpi-tool-calls" class="text-xl font-bold font-mono text-purple-300">—</div>
+          </div>
+          <div class="bg-surface-900 border border-slate-800/90 rounded-xl p-3.5">
+            <div class="text-[11px] font-medium uppercase tracking-wider text-slate-400 mb-1">LLM Turns</div>
+            <div id="kpi-llm-turns" class="text-xl font-bold font-mono text-indigo-300">—</div>
+          </div>
+          <div class="bg-surface-900 border border-slate-800/90 rounded-xl p-3.5">
+            <div class="text-[11px] font-medium uppercase tracking-wider text-slate-400 mb-1">Est. Cost</div>
+            <div id="kpi-cost" class="text-xl font-bold font-mono text-emerald-300">—</div>
+          </div>
+        </div>
+
+        <!-- Visual Tool-Call Timeline -->
+        <section class="bg-surface-900 border border-slate-800/90 rounded-xl p-4 sm:p-5">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div>
+              <h3 class="text-sm font-semibold text-white">Tool-Call Execution Timeline</h3>
+              <p class="text-xs text-slate-400">Visualizes sequential staircase vs. parallel batching across LLM turns</p>
+            </div>
+            <span id="timeline-pattern-badge" class="text-xs font-mono px-2.5 py-1 rounded-full border"></span>
+          </div>
+          <div id="tool-timeline" class="space-y-2.5">
+            <!-- Rendered dynamically -->
+          </div>
+        </section>
+
+        <!-- Root-Cause Report & Remediation Plan -->
+        <section class="bg-surface-900 border border-slate-800/90 rounded-xl p-4 sm:p-5">
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="text-sm font-semibold text-white">Root-Cause Report &amp; Remediation Plan</h3>
+            <span class="text-[11px] font-mono text-slate-500">Agent Output</span>
+          </div>
+          <div id="report-content" class="markdown-body text-sm"></div>
+        </section>
+
+        <!-- Follow-up Turn (Sentry Conversations View) -->
+        <section class="bg-surface-900 border border-slate-800/90 rounded-xl p-4 sm:p-5">
+          <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+            <div>
+              <h3 class="text-sm font-semibold text-white">Multi-Turn Follow-up (Sentry Conversations View)</h3>
+              <p class="text-xs text-slate-400">Reuses the same <code class="font-mono text-indigo-300">conversation_id</code> so Sentry links both traces in one conversation thread.</p>
+            </div>
+            <button id="btn-followup" type="button" onclick="runFollowup()"
+              class="px-3.5 py-2 rounded-lg text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2">
+              <svg id="followup-spinner" class="hidden w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+              </svg>
+              <span>Draft Slack Update + Rollback Steps</span>
+            </button>
+          </div>
+
+          <div id="followup-result" class="hidden mt-4 pt-4 border-t border-slate-800">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <span class="text-xs font-semibold text-indigo-300">Follow-up Turn Response</span>
+              <div class="flex items-center gap-2 text-[11px] font-mono text-slate-400">
+                <span id="followup-meta"></span>
+                <button type="button" onclick="copyText('followup-trace-val', this)"
+                  class="px-2 py-0.5 rounded bg-surface-950 border border-slate-800 hover:border-purple-500/50 text-purple-300">
+                  Trace: <span id="followup-trace-val">—</span>
+                </button>
+              </div>
+            </div>
+            <div id="followup-content" class="markdown-body text-sm bg-surface-950/70 border border-slate-800/80 rounded-lg p-4"></div>
+          </div>
+        </section>
+
+        <!-- Side-by-Side Comparison Table -->
+        <section id="comparison-section" class="hidden bg-surface-900 border border-slate-800/90 rounded-xl p-4 sm:p-5">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div>
+              <h3 class="text-sm font-semibold text-white">Buggy v1 vs. Optimized v2 Comparison</h3>
+              <p id="comparison-subtitle" class="text-xs text-slate-400">Auto-populated for the selected incident</p>
+            </div>
+            <span id="comparison-status" class="text-[11px] font-mono px-2.5 py-1 rounded-full bg-surface-950 border border-slate-800 text-slate-400"></span>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr class="border-b border-slate-800 text-slate-400 uppercase tracking-wider text-[11px]">
+                  <th class="py-2.5 pr-4 font-semibold">Metric</th>
+                  <th class="py-2.5 px-4 font-semibold text-rose-300">Buggy v1</th>
+                  <th class="py-2.5 px-4 font-semibold text-emerald-300">Optimized v2</th>
+                  <th class="py-2.5 pl-4 font-semibold text-right">Delta / Impact</th>
+                </tr>
+              </thead>
+              <tbody id="comparison-tbody" class="divide-y divide-slate-800/70 font-mono">
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+      </div>
+    </main>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="fixed bottom-5 right-5 z-50 hidden px-3.5 py-2 rounded-lg bg-slate-800 border border-slate-700 text-xs font-medium text-white shadow-xl">
+    Copied to clipboard
+  </div>
+
+  <script>
+    // Application State
+    const state = {
+      incidents: [],
+      selectedIncidentId: null,
+      mode: 'buggy',
+      currentResult: null,
+      resultsByIncident: {}, // { [incidentId]: { buggy: res, fixed: res } }
+      running: false,
+      timerInterval: null,
+    };
+
+    // --- Initialization ---
+    async function init() {
+      await Promise.all([loadHealth(), loadIncidents()]);
+    }
+
+    async function loadHealth() {
+      try {
+        const res = await fetch('/api/health');
+        const data = await res.json();
+        const dot = document.getElementById('sentry-dot');
+        const label = document.getElementById('sentry-label');
+        if (data.sentry_configured) {
+          dot.className = 'w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]';
+          label.textContent = 'Sentry: Connected';
+        } else {
+          dot.className = 'w-2 h-2 rounded-full bg-amber-400';
+          label.textContent = 'Sentry: Local Only';
+        }
+        document.getElementById('llm-label').textContent = `LLM: ${data.llm_provider || 'unconfigured'}`;
+      } catch (err) {
+        document.getElementById('sentry-label').textContent = 'Sentry: Error';
+      }
+    }
+
+    async function loadIncidents() {
+      try {
+        const res = await fetch('/api/incidents');
+        const data = await res.json();
+        state.incidents = Array.isArray(data) ? data : (data.incidents || []);
+        if (state.incidents.length > 0 && !state.selectedIncidentId) {
+          state.selectedIncidentId = state.incidents[0].id;
+        }
+        renderIncidents();
+      } catch (err) {
+        showError('Failed to load incidents: ' + err.message);
+      }
+    }
+
+    // --- UI Rendering ---
+    function renderIncidents() {
+      const container = document.getElementById('incidents-list');
+      container.innerHTML = '';
+
+      state.incidents.forEach((inc) => {
+        const active = inc.id === state.selectedIncidentId;
+        const sev = (inc.severity || 'HIGH').toUpperCase();
+        const sevClass = sev.includes('1') || sev === 'CRITICAL'
+          ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+          : 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+
+        const saved = state.resultsByIncident[inc.id] || {};
+        const badgesHtml = `
+          <div class="flex items-center gap-1.5 mt-2">
+            ${saved.buggy ? '<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30">v1 ✓</span>' : ''}
+            ${saved.fixed ? '<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">v2 ✓</span>' : ''}
+          </div>
+        `;
+
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.onclick = () => selectIncident(inc.id);
+        card.className = `w-full text-left p-3.5 rounded-lg border transition-all ${
+          active
+            ? 'bg-surface-800 border-indigo-500/70 ring-1 ring-indigo-500/40'
+            : 'bg-surface-950/60 border-slate-800/80 hover:border-slate-700 hover:bg-surface-850'
+        }`;
+
+        card.innerHTML = `
+          <div class="flex items-center justify-between gap-2 mb-1.5">
+            <span class="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border ${sevClass}">${escapeHtml(sev)}</span>
+            <span class="text-[11px] font-mono text-slate-400 truncate">${escapeHtml(inc.service || '')}</span>
+          </div>
+          <div class="text-sm font-semibold text-white leading-snug mb-1">${escapeHtml(inc.title)}</div>
+          <div class="text-xs text-slate-400 line-clamp-2 leading-relaxed">${escapeHtml(inc.alert_summary || inc.description || '')}</div>
+          ${(saved.buggy || saved.fixed) ? badgesHtml : ''}
+        `;
+        container.appendChild(card);
+      });
+    }
+
+    function selectIncident(id) {
+      state.selectedIncidentId = id;
+      renderIncidents();
+      const saved = state.resultsByIncident[id];
+      if (saved && (saved[state.mode] || saved.buggy || saved.fixed)) {
+        const toShow = saved[state.mode] || saved.fixed || saved.buggy;
+        renderResult(toShow);
+      }
+      renderComparison();
+    }
+
+    function setMode(mode) {
+      state.mode = mode;
+      const btnBuggy = document.getElementById('btn-mode-buggy');
+      const btnFixed = document.getElementById('btn-mode-fixed');
+      const pill = document.getElementById('mode-pill');
+      const exp = document.getElementById('mode-explanation');
+      const runText = document.getElementById('run-btn-text');
+
+      if (mode === 'buggy') {
+        btnBuggy.className = 'py-2 px-3 rounded-md text-xs font-semibold transition-all flex items-center justify-center gap-1.5 bg-rose-500/20 text-rose-200 border border-rose-500/40 shadow-sm';
+        btnFixed.className = 'py-2 px-3 rounded-md text-xs font-semibold transition-all flex items-center justify-center gap-1.5 text-slate-400 hover:text-slate-200 border border-transparent';
+        pill.className = 'text-[11px] font-mono px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30';
+        pill.textContent = 'buggy';
+        runText.textContent = 'Run Triage (Buggy v1)';
+        exp.innerHTML = `
+          <p class="font-medium text-rose-300">Buggy v1 reproduces 3 production agent antipatterns:</p>
+          <ul class="space-y-1.5 list-disc list-inside text-[11px] leading-relaxed">
+            <li><span class="text-slate-200 font-medium">Log Dump Explosion:</span> Fetches 400+ raw DEBUG/INFO logs, inflating input tokens ~10x.</li>
+            <li><span class="text-slate-200 font-medium">Silent Retry Loop:</span> Deploy key mismatch (<code class="font-mono text-rose-300">-service</code> vs <code class="font-mono text-emerald-300">-svc</code>) returns empty list, triggering retries.</li>
+            <li><span class="text-slate-200 font-medium">Sequential Staircase:</span> Calls tools one-by-one across turns instead of batching in parallel.</li>
+          </ul>
+        `;
+      } else {
+        btnBuggy.className = 'py-2 px-3 rounded-md text-xs font-semibold transition-all flex items-center justify-center gap-1.5 text-slate-400 hover:text-slate-200 border border-transparent';
+        btnFixed.className = 'py-2 px-3 rounded-md text-xs font-semibold transition-all flex items-center justify-center gap-1.5 bg-emerald-500/20 text-emerald-200 border border-emerald-500/40 shadow-sm';
+        pill.className = 'text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+        pill.textContent = 'fixed';
+        runText.textContent = 'Run Triage (Optimized v2)';
+        exp.innerHTML = `
+          <p class="font-medium text-emerald-300">Optimized v2 fixes all 3 bottlenecks:</p>
+          <ul class="space-y-1.5 list-disc list-inside text-[11px] leading-relaxed">
+            <li><span class="text-slate-200 font-medium">Filtered Logs:</span> Deduplicates stacktraces &amp; caps to ERROR/WARN summary.</li>
+            <li><span class="text-slate-200 font-medium">Normalized IDs:</span> Maps <code class="font-mono text-emerald-300">-service/-api → -svc</code> with helpful hints on miss.</li>
+            <li><span class="text-slate-200 font-medium">Parallel Batching:</span> Batches independent tools in Turn 1 via <code class="font-mono text-indigo-300">asyncio.gather</code>.</li>
+          </ul>
+        `;
+      }
+    }
+
+    // --- API Calls ---
+    async function runTriage() {
+      if (state.running || !state.selectedIncidentId) return;
+      hideError();
+      setRunning(true);
+
+      try {
+        const res = await fetch('/api/triage', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            incident_id: state.selectedIncidentId,
+            mode: state.mode,
+          }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.detail || `HTTP ${res.status}`);
+        }
+
+        if (!state.resultsByIncident[data.incident_id]) {
+          state.resultsByIncident[data.incident_id] = {};
+        }
+        state.resultsByIncident[data.incident_id][data.mode] = data;
+
+        renderIncidents();
+        renderResult(data);
+        renderComparison();
+      } catch (err) {
+        showError('Triage failed: ' + err.message);
+      } finally {
+        setRunning(false);
+      }
+    }
+
+    async function runFollowup() {
+      if (!state.currentResult) return;
+      hideError();
+      const btn = document.getElementById('btn-followup');
+      const spinner = document.getElementById('followup-spinner');
+      btn.disabled = true;
+      spinner.classList.remove('hidden');
+
+      try {
+        const res = await fetch('/api/followup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            conversation_id: state.currentResult.conversation_id,
+            message: 'Draft a concise Slack incident update for #incidents and provide step-by-step rollback commands.',
+            mode: state.currentResult.mode,
+            prior_summary: state.currentResult.report || '',
+          }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.detail || `HTTP ${res.status}`);
+        }
+
+        const container = document.getElementById('followup-result');
+        container.classList.remove('hidden');
+        document.getElementById('followup-content').innerHTML = renderMarkdown(data.report || data.response || '');
+        document.getElementById('followup-trace-val').textContent = data.trace_id || 'local-trace';
+
+        const m = data.metrics || {};
+        document.getElementById('followup-meta').textContent =
+          `${formatMs(m.latency_ms)} · ${formatNum(m.input_tokens)} in / ${formatNum(m.output_tokens)} out · $${(m.est_cost_usd || 0).toFixed(5)}`;
+      } catch (err) {
+        showError('Follow-up failed: ' + err.message);
+      } finally {
+        btn.disabled = false;
+        spinner.classList.add('hidden');
+      }
+    }
+
+    // --- Render Triage Result ---
+    function renderResult(data) {
+      state.currentResult = data;
+      document.getElementById('empty-state').classList.add('hidden');
+      document.getElementById('results-container').classList.remove('hidden');
+      document.getElementById('followup-result').classList.add('hidden');
+
+      const inc = state.incidents.find(i => i.id === data.incident_id);
+      document.getElementById('result-incident-title').textContent = inc ? inc.title : data.incident_id;
+
+      const modeBadge = document.getElementById('result-mode-badge');
+      if (data.mode === 'fixed') {
+        modeBadge.className = 'px-2.5 py-1 rounded-md text-xs font-semibold uppercase tracking-wide bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+        modeBadge.textContent = 'Optimized v2';
+      } else {
+        modeBadge.className = 'px-2.5 py-1 rounded-md text-xs font-semibold uppercase tracking-wide bg-rose-500/15 text-rose-300 border border-rose-500/30';
+        modeBadge.textContent = 'Buggy v1';
+      }
+
+      document.getElementById('trace-id-val').textContent = data.trace_id || 'local-only';
+      document.getElementById('conv-id-val').textContent = data.conversation_id || '—';
+
+      const m = data.metrics || {};
+      document.getElementById('kpi-latency').textContent = formatMs(m.latency_ms);
+      document.getElementById('kpi-input-tokens').textContent = formatNum(m.input_tokens);
+      document.getElementById('kpi-output-tokens').textContent = formatNum(m.output_tokens);
+      document.getElementById('kpi-tool-calls').textContent = formatNum(m.tool_calls);
+      document.getElementById('kpi-llm-turns').textContent = formatNum(m.llm_turns);
+      document.getElementById('kpi-cost').textContent = '$' + (m.est_cost_usd || 0).toFixed(5);
+
+      renderTimeline(data.tool_trace || [], data.mode);
+      document.getElementById('report-content').innerHTML = renderMarkdown(data.report || 'No report generated.');
+    }
+
+    function renderTimeline(toolTrace, mode) {
+      const container = document.getElementById('tool-timeline');
+      const badge = document.getElementById('timeline-pattern-badge');
+      container.innerHTML = '';
+
+      if (!toolTrace.length) {
+        container.innerHTML = '<div class="text-xs text-slate-500 italic">No tool calls recorded.</div>';
+        badge.textContent = '0 calls';
+        badge.className = 'text-xs font-mono px-2.5 py-1 rounded-full bg-surface-950 border border-slate-800 text-slate-400';
+        return;
+      }
+
+      // Group by turn
+      const turns = new Map();
+      toolTrace.forEach((item) => {
+        const t = item.turn || 1;
+        if (!turns.has(t)) turns.set(t, []);
+        turns.get(t).push(item);
+      });
+
+      const hasParallel = Array.from(turns.values()).some(arr => arr.length > 1);
+      if (hasParallel) {
+        badge.textContent = '⚡ Parallel Batched';
+        badge.className = 'text-xs font-mono px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+      } else {
+        badge.textContent = '🪜 Sequential Staircase';
+        badge.className = 'text-xs font-mono px-2.5 py-1 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30';
+      }
+
+      // Compute timeline offsets per turn (sequential turns cascade, tools within a turn run in parallel)
+      let currentOffset = 0;
+      const turnOffsets = new Map();
+      turns.forEach((items, turnNum) => {
+        turnOffsets.set(turnNum, currentOffset);
+        const maxDur = Math.max(...items.map(i => Math.max(i.duration_ms || 100, 50)));
+        currentOffset += maxDur;
+      });
+      const totalSpan = Math.max(currentOffset, 1);
+
+      const barColors = [
+        'bg-indigo-500/80 border-indigo-400',
+        'bg-purple-500/80 border-purple-400',
+        'bg-sky-500/80 border-sky-400',
+        'bg-teal-500/80 border-teal-400',
+      ];
+
+      let idx = 0;
+      turns.forEach((items, turnNum) => {
+        const offsetPct = (turnOffsets.get(turnNum) / totalSpan) * 100;
+        const turnGroup = document.createElement('div');
+        turnGroup.className = 'rounded-lg bg-surface-950/70 border border-slate-800/80 p-2.5 space-y-2';
+
+        const header = document.createElement('div');
+        header.className = 'flex items-center justify-between text-[11px] font-mono text-slate-400';
+        header.innerHTML = `
+          <span>Turn ${turnNum} ${items.length > 1 ? `<span class="text-emerald-400">(${items.length} parallel)</span>` : '<span class="text-slate-500">(sequential)</span>'}</span>
+          <span>+${Math.round(turnOffsets.get(turnNum))}ms</span>
+        `;
+        turnGroup.appendChild(header);
+
+        items.forEach((item) => {
+          const dur = Math.max(item.duration_ms || 50, 30);
+          const widthPct = Math.max((dur / totalSpan) * 100, 6);
+          const color = barColors[idx % barColors.length];
+          idx++;
+
+          const argsStr = item.args ? JSON.stringify(item.args) : '{}';
+          const row = document.createElement('div');
+          row.className = 'space-y-1';
+          row.innerHTML = `
+            <div class="flex items-center justify-between text-xs gap-2">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="font-mono font-semibold text-slate-200">${escapeHtml(item.tool)}</span>
+                <span class="font-mono text-[11px] text-slate-500 truncate">${escapeHtml(argsStr)}</span>
+              </div>
+              <span class="font-mono text-[11px] text-slate-300 shrink-0">${Math.round(item.duration_ms || 0)}ms</span>
+            </div>
+            <div class="relative h-4 w-full bg-surface-900 rounded overflow-hidden border border-slate-800/80">
+              <div class="absolute top-0 bottom-0 rounded-sm border ${color}" style="left: ${Math.min(offsetPct, 94)}%; width: ${Math.min(widthPct, 100 - offsetPct)}%;"></div>
+            </div>
+            ${item.result_preview ? `<div class="text-[11px] font-mono text-slate-500 truncate" title="${escapeHtml(item.result_preview)}">↳ ${escapeHtml(item.result_preview)}</div>` : ''}
+          `;
+          turnGroup.appendChild(row);
+        });
+
+        container.appendChild(turnGroup);
+      });
+    }
+
+    function renderComparison() {
+      const section = document.getElementById('comparison-section');
+      const saved = state.resultsByIncident[state.selectedIncidentId];
+      if (!saved || (!saved.buggy && !saved.fixed)) {
+        section.classList.add('hidden');
+        return;
+      }
+
+      section.classList.remove('hidden');
+      const inc = state.incidents.find(i => i.id === state.selectedIncidentId);
+      document.getElementById('comparison-subtitle').textContent = `Scenario: ${inc ? inc.title : state.selectedIncidentId}`;
+
+      const statusEl = document.getElementById('comparison-status');
+      if (saved.buggy && saved.fixed) {
+        statusEl.textContent = 'Both modes captured';
+        statusEl.className = 'text-[11px] font-mono px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+      } else {
+        const missing = saved.buggy ? 'Optimized v2' : 'Buggy v1';
+        statusEl.textContent = `Run ${missing} to see delta`;
+        statusEl.className = 'text-[11px] font-mono px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30';
+      }
+
+      const b = saved.buggy ? saved.buggy.metrics : null;
+      const f = saved.fixed ? saved.fixed.metrics : null;
+
+      const rows = [
+        { label: 'Latency', bv: b?.latency_ms, fv: f?.latency_ms, fmt: formatMs },
+        { label: 'Input Tokens', bv: b?.input_tokens, fv: f?.input_tokens, fmt: formatNum },
+        { label: 'Output Tokens', bv: b?.output_tokens, fv: f?.output_tokens, fmt: formatNum },
+        { label: 'Tool Calls', bv: b?.tool_calls, fv: f?.tool_calls, fmt: formatNum },
+        { label: 'LLM Turns', bv: b?.llm_turns, fv: f?.llm_turns, fmt: formatNum },
+        { label: 'Est. Cost (USD)', bv: b?.est_cost_usd, fv: f?.est_cost_usd, fmt: v => '$' + (v || 0).toFixed(5) },
+      ];
+
+      const tbody = document.getElementById('comparison-tbody');
+      tbody.innerHTML = rows.map(r => {
+        let deltaHtml = '<span class="text-slate-600">—</span>';
+        if (r.bv != null && r.fv != null && r.bv > 0) {
+          const pct = ((r.fv - r.bv) / r.bv) * 100;
+          const good = pct <= 0;
+          const sign = pct > 0 ? '+' : '';
+          deltaHtml = `<span class="px-2 py-0.5 rounded ${good ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'}">${sign}${pct.toFixed(1)}%</span>`;
+        }
+        return `
+          <tr>
+            <td class="py-2.5 pr-4 font-sans font-medium text-slate-300">${r.label}</td>
+            <td class="py-2.5 px-4 text-rose-200">${r.bv != null ? r.fmt(r.bv) : '—'}</td>
+            <td class="py-2.5 px-4 text-emerald-200">${r.fv != null ? r.fmt(r.fv) : '—'}</td>
+            <td class="py-2.5 pl-4 text-right">${deltaHtml}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    // --- Helpers ---
+    function setRunning(isRunning) {
+      state.running = isRunning;
+      const btn = document.getElementById('btn-run-triage');
+      const icon = document.getElementById('run-icon');
+      const spinner = document.getElementById('run-spinner');
+      const timer = document.getElementById('run-timer');
+
+      btn.disabled = isRunning;
+      if (isRunning) {
+        icon.classList.add('hidden');
+        spinner.classList.remove('hidden');
+        timer.classList.remove('hidden');
+        const start = Date.now();
+        timer.textContent = 'Elapsed: 0.0s';
+        state.timerInterval = setInterval(() => {
+          timer.textContent = `Elapsed: ${((Date.now() - start) / 1000).toFixed(1)}s`;
+        }, 100);
+      } else {
+        icon.classList.remove('hidden');
+        spinner.classList.add('hidden');
+        timer.classList.add('hidden');
+        if (state.timerInterval) clearInterval(state.timerInterval);
+      }
+    }
+
+    function showError(msg) {
+      document.getElementById('error-text').textContent = msg;
+      document.getElementById('error-banner').classList.remove('hidden');
+    }
+
+    function hideError() {
+      document.getElementById('error-banner').classList.add('hidden');
+    }
+
+    function formatMs(ms) {
+      if (ms == null) return '—';
+      return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${Math.round(ms)}ms`;
+    }
+
+    function formatNum(n) {
+      if (n == null) return '—';
+      return Number(n).toLocaleString();
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function renderMarkdown(md) {
+      let text = escapeHtml(md || '');
+      // Code blocks
+      text = text.replace(/```[\w]*\n([\s\S]*?)```/g, '<pre><code>$1</code></pre>');
+      // Inline code
+      text = text.replace(/`([^`]+)`/g, '<code>$1</code>');
+      // Bold
+      text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      // Headings
+      text = text.replace(/^### (.+)$/gm, '<h3>$1</h3>');
+      text = text.replace(/^## (.+)$/gm, '<h2>$1</h2>');
+      text = text.replace(/^# (.+)$/gm, '<h1>$1</h1>');
+      // Bullet lists
+      text = text.replace(/^(?:- |\* )(.+)$/gm, '<li>$1</li>');
+      text = text.replace(/(<li>.*<\/li>\n?)+/g, '<ul>$&</ul>');
+      // Paragraphs
+      text = text.replace(/\n{2,}/g, '</p><p>');
+      return `<p>${text}</p>`.replace(/<p>\s*<(h[1-3]|ul|pre)/g, '<$1').replace(/<\/(h[1-3]|ul|pre)>\s*<\/p>/g, '</$1>');
+    }
+
+    async function copyText(elId, btn) {
+      const val = document.getElementById(elId)?.textContent?.trim();
+      if (!val || val === '—') return;
+      try {
+        await navigator.clipboard.writeText(val);
+        const toast = document.getElementById('toast');
+        toast.textContent = `Copied: ${val}`;
+        toast.classList.remove('hidden');
+        setTimeout(() => toast.classList.add('hidden'), 1800);
+      } catch (_) {}
+    }
+
+    init();
+  </script>
+</body>
+</html>
