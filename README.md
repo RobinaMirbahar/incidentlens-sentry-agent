@@ -1,108 +1,127 @@
-# IncidentLens — Autonomous On-Call Incident Triage Agent
+<div align="center">
 
-**Who debugs the on-call AI agent?**
+![IncidentLens — A Visual Guide](assets/incidentlens_visual_guide_banner.jpg)
 
-IncidentLens is a multi-step AI incident triage agent built for the **DEV.to Sentry Agent Tracing Challenge**. It investigates production alerts across logs, metrics, recent deploys, and runbooks—and ships with a reproducible **Buggy v1 vs. Optimized v2** toggle so you can see 3 realistic agent failure modes directly in **Sentry AI Agents Monitoring**:
+# IncidentLens
 
-1. **Context / Token Explosion ("The Log Dump")** — `fetch_service_logs` dumps 420+ unfiltered `DEBUG`/`INFO` healthcheck lines, ballooning input tokens ~10x.
-2. **Silent Tool-Call Retry Loop ("The Canonical ID Mismatch")** — Alerts reference `checkout-service`, while `get_recent_deploys` keys on `checkout-svc` and silently returns `{"deploys": [], "status": "ok"}`, causing the agent to loop guessing service names.
-3. **Serial Tool-Call Waterfall ("One-by-One Triage")** — Sequential single-tool turns create a staircase latency waterfall instead of batching independent diagnostic tools in parallel via `asyncio.gather`.
+**Autonomous On-Call Incident Triage Agent & Sentry Agent Tracing Lab**
+
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![Sentry SDK](https://img.shields.io/badge/Sentry%20SDK-2.41%2B%20%7C%203.x-362D59?style=flat-square&logo=sentry&logoColor=white)](https://docs.sentry.io/platforms/python/agent-tracing/)
+[![Tests](https://img.shields.io/badge/Tests-8%2F8%20Passing-22C55E?style=flat-square)](tests/test_incidentlens.py)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
+
+[Read the DEV.to Deep Dive](https://dev.to/robinamirbahar/debugging-the-on-call-agent-how-sentry-agent-tracing-caught-a-99-token-explosion-and-silent-retry-1ig7) · [Quickstart](#quickstart) · [Architecture](#architecture--sentry-agent-tracing) · [Benchmarks](#verified-before-vs-after-results)
+
+</div>
+
+---
+
+## Overview
+
+**IncidentLens** is an autonomous on-call incident triage agent built to demonstrate how **Sentry Agent Tracing** uncovers silent, production-grade AI agent regressions that return HTTP `200 OK` with zero uncaught exceptions.
+
+It ships with a reproducible **Buggy v1 vs. Optimized v2** toggle in both its Web UI and CLI across three realistic SEV-1/SEV-2 scenarios (*DB Connection Pool Exhaustion*, *Bad Deploy Regex Backtracking*, and *Redis Cache Stampede*), backed by four deterministic diagnostic tools:
+
+1. `fetch_service_logs` (Buggy v1 dumps 420+ raw DEBUG/INFO lines; Optimized v2 filters to `ERROR`/`WARN` and deduplicates stacktraces)
+2. `query_metrics` (latency, error rate, DB pool / CPU / cache saturation)
+3. `get_recent_deploys` (Buggy v1 silently returns `{"deploys": []}` on `checkout-service` vs. `checkout-svc`; Optimized v2 normalizes IDs and returns valid-service hints)
+4. `search_runbooks` (retrieves matching mitigation and rollback procedures)
+
+---
+
+## Verified Before vs. After Results
+
+![Buggy v1 vs. Optimized v2 Metrics Infographic](assets/incidentlens_v1_vs_v2_infographic.jpg)
+
+Measured on `db_pool_exhaustion` (`checkout-service`, SEV-1) in Sentry Trace `bc378b58508d43e9999659f8699de497` (`23` spans across `3` agent runs):
+
+| Metric | Buggy v1 (Before) | Optimized v2 (After) | Delta |
+| :--- | ---: | ---: | ---: |
+| **End-to-End Latency** | `4.63s` | `835.83ms` | **-82.0%** |
+| **Input Tokens** | `211,996` | `1,929` | **-99.1%** |
+| **Total Tokens** | `212,493` | `2,211` | **-99.0%** |
+| **Tool Calls** | `6` (sequential + 2 misses) | `4` (parallel batch) | **-33.3%** |
+| **LLM Turns** | `7` turns | `2` turns | **-71.4%** |
+| **Est. Cost per Triage** | `$0.032098` | `$0.000459` | **-98.6%** |
+
+---
+
+## Architecture & Sentry Agent Tracing
+
+![IncidentLens Architecture and Sentry OTel Span Tree](assets/incidentlens_architecture_hd.jpg)
+
+IncidentLens emits OpenTelemetry-aligned `gen_ai.*` spans using `sentry-sdk` (compatible with both `2.41+` and `3.x`):
+
+- `gen_ai.invoke_agent`: Root agent span with `gen_ai.conversation.id` set via `sentry_sdk.set_conversation_id()`.
+- `gen_ai.chat`: LLM call span closed **before** tool execution starts so tool I/O never inflates model latency.
+- `gen_ai.execute_tool`: Sibling tool spans recording `gen_ai.tool.name`, arguments, and result payloads.
+
+### Live Sentry & Dashboard Screenshots
+
+| Sentry Explore -> Agents Overview | Buggy v1 Trace Waterfall (`4.63s`) |
+| :---: | :---: |
+| ![Sentry Agents Overview](assets/sentry_agents_overview.jpg) | ![Sentry Buggy Waterfall](assets/sentry_waterfall_clean.jpg) |
+
+| Optimized v2 Trace Waterfall (`835.83ms`) | IncidentLens Web Dashboard |
+| :---: | :---: |
+| ![Sentry Fixed Waterfall](assets/sentry_waterfall_fixed.png) | ![IncidentLens Web UI](assets/incidentlens_dashboard.png) |
 
 ---
 
 ## Quickstart
 
 ### 1. Install Dependencies
-
 ```bash
+git clone https://github.com/RobinaMirbahar/incidentlens-sentry-agent.git
+cd incidentlens-sentry-agent
 python -m venv .venv
-# Windows PowerShell:
-.venv\Scripts\Activate.ps1
-# macOS / Linux:
-# source .venv/bin/activate
-
+# Windows: .venv\Scripts\activate  |  macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-*(Or with `uv`: `uv venv .venv && uv pip install --python .venv/Scripts/python.exe -r requirements.txt`)*
-
 ### 2. Configure `.env`
-
-Copy `.env.example` to `.env` and add your **Gemini API key** (primary LLM provider) and **Sentry DSN**:
-
 ```bash
 cp .env.example .env
 ```
+Set `SENTRY_DSN` from your Sentry project, and choose your provider:
+- `LLM_PROVIDER=gemini` with `GEMINI_API_KEY` (primary)
+- `LLM_PROVIDER=openai` with `OPENAI_API_KEY` (optional fallback)
+- `LLM_PROVIDER=demo` (zero-cost deterministic mode that exercises all 4 real tools and emits live Sentry `gen_ai.*` spans)
 
-```env
-# Sentry Agent Tracing (free Developer plan includes Agent Tracing)
-SENTRY_DSN=https://<your-key>@o<org>.ingest.us.sentry.io/<project>
-SENTRY_ENVIRONMENT=development
-
-# Primary LLM Provider: Google Gemini (recommended)
-LLM_PROVIDER=auto
-GEMINI_API_KEY=your-gemini-api-key
-GEMINI_MODEL=gemini-2.5-flash
-
-# Optional Fallback: OpenAI
-# OPENAI_API_KEY=sk-...
-# OPENAI_MODEL=gpt-4o-mini
-```
-
-### 3. Run via Web UI (1 Command)
-
+### 3. Run the Web UI or CLI
 ```bash
+# Web Dashboard at http://127.0.0.1:8000
 uvicorn app:app --reload
-```
 
-Open **http://127.0.0.1:8000** in your browser:
-- Pick any of the 3 production incidents (`db_pool_exhaustion`, `bad_deploy_regex`, `redis_cache_stampede`).
-- Run **Buggy v1**, then switch to **Optimized v2** to see the side-by-side latency, token, tool-call, and cost comparison.
-- Click **"Draft Slack Update + Rollback Steps"** to run a follow-up turn sharing the same `gen_ai.conversation.id` for Sentry's **Conversations** view.
-
-### 4. Run via CLI (1 Command)
-
-```bash
-# Run Buggy v1, Optimized v2, side-by-side comparison, and a follow-up turn:
+# One-command CLI comparison + follow-up turn (flushes spans to Sentry)
 python run_cli.py --incident db_pool_exhaustion --mode both --followup
 ```
 
-*(CLI automatically calls `sentry_sdk.flush(timeout=10)` before exiting so all spans arrive in Sentry.)*
-
-### 5. Run Tests
-
+### 4. Run Tests
 ```bash
-pytest -v
+pytest -v tests/test_incidentlens.py
 ```
-
----
-
-## Viewing Traces in Sentry
-
-Once you run a triage with `SENTRY_DSN` configured, open your Sentry project and navigate to **Explore → Agents** (or **Dashboards → AI Agents**):
-
-| Sentry View | What to Look For in IncidentLens |
-| --- | --- |
-| **AI Agents → Overview** | Total Agent Runs, LLM Calls, Avg/P95 Duration, Tokens Used, and clickable Traces Table comparing Buggy v1 vs. Optimized v2. |
-| **AI Agents → Models** | Per-model (`gemini-2.5-flash`) request counts, Avg/P95 latency, est. cost, and input/output token breakdown showing the ~90% token drop. |
-| **AI Agents → Tools** | Invocation volume and duration per `gen_ai.tool.name` (`fetch_service_logs`, `query_metrics`, `get_recent_deploys`, `search_runbooks`) exposing the `get_recent_deploys` retry loop. |
-| **Explore → Traces (AI Spans)** | Full OTel-aligned waterfall (`gen_ai.invoke_agent` → sibling `gen_ai.chat` + `gen_ai.execute_tool` spans) contrasting the Buggy v1 sequential staircase against the Optimized v2 parallel batch. |
-| **AI Agents → Conversations** | Multi-turn thread grouped by `gen_ai.conversation.id` linking the initial incident triage with the follow-up Slack/rollback turn. |
 
 ---
 
 ## Project Structure
 
 ```text
-├── app.py                     # FastAPI server + REST endpoints
-├── run_cli.py                 # 1-command CLI runner with Sentry flush
-├── static/index.html          # Dark-mode single-page dashboard (Tailwind CDN)
+incidentlens-sentry-agent/
+├── app.py                     # FastAPI server & REST endpoints
+├── run_cli.py                 # CLI runner with side-by-side comparison & Sentry flush
 ├── incidentlens/
-│   ├── fixtures.py            # 3 deterministic production incident datasets
-│   ├── tools.py               # 4 diagnostic tools (buggy vs fixed modes)
-│   ├── tracing.py             # Sentry SDK (>=2.41.0) & OTel gen_ai.* span helpers
-│   └── agent.py               # Gemini-first (& OpenAI fallback) triage agent loop
-├── tests/test_incidentlens.py # Offline pytest suite (no live API keys required)
-├── README.md
-└── DEV_POST_DRAFT.md          # Ready-to-publish DEV.to challenge submission draft
+│   ├── agent.py               # Dual-LLM + demo agent loop (sequential vs. asyncio.gather)
+│   ├── tracing.py             # Sentry SDK 2.x/3.x init & OTel gen_ai.* span helpers
+│   ├── tools.py               # 4 diagnostic tools (Buggy v1 vs. Optimized v2)
+│   └── fixtures.py            # 3 deterministic production incident datasets
+├── static/index.html          # Dark-mode A/B observability dashboard
+├── tests/test_incidentlens.py # Offline pytest suite (8/8 passing)
+└── assets/                    # HD architecture visuals & live Sentry screenshots
 ```
+
+## License
+
+MIT License. See [LICENSE](LICENSE) for details.
