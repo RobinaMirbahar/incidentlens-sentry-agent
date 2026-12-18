@@ -201,3 +201,26 @@ def test_fastapi_health_and_incidents_endpoints():
         json={"incident_id": "nonexistent_incident", "mode": "fixed"},
     )
     assert bad_triage.status_code == 404
+
+
+def test_wrapper_cap_truncates_and_sets_dropped_count():
+    from incidentlens.agent import MAX_TOOL_RESULT_CHARS, _apply_wrapper_cap
+
+    buggy_logs = fetch_service_logs("checkout-service", window_min=15, level="ALL", mode="buggy")
+    capped, truncated, dropped, orig_bytes = _apply_wrapper_cap(
+        "fetch_service_logs", buggy_logs, enforce_cap=True
+    )
+    assert truncated is True
+    assert dropped > 0
+    assert orig_bytes > MAX_TOOL_RESULT_CHARS
+    assert capped["truncated"] is True
+    assert capped["dropped_count"] == dropped
+    assert "Narrow by severity" in capped["hint"]
+
+    fixed_logs = fetch_service_logs("checkout-service", window_min=15, level="ERROR", mode="fixed")
+    clean, clean_trunc, clean_dropped, _ = _apply_wrapper_cap(
+        "fetch_service_logs", fixed_logs, enforce_cap=True
+    )
+    assert clean_trunc is False
+    assert clean_dropped == 0
+    assert "truncated" not in clean
