@@ -113,20 +113,60 @@ def _preview_result(result: dict[str, Any], max_len: int = 220) -> str:
     return text[:max_len] + f"... ({len(text)} chars)"
 
 
+MAX_TOOL_RESULT_CHARS = 4000
+
+
+def _apply_wrapper_cap(
+    tool_name: str, result: dict[str, Any], enforce_cap: bool
+) -> tuple[dict[str, Any], bool, int, int]:
+    """Enforce a hard payload cap in the central tool wrapper and return (result, truncated, dropped_count, orig_bytes)."""
+    raw = json.dumps(result, default=str)
+    orig_bytes = len(raw)
+    if not enforce_cap or orig_bytes <= MAX_TOOL_RESULT_CHARS:
+        return result, False, 0, orig_bytes
+
+    capped = dict(result)
+    dropped_count = 0
+    for key in ("logs", "items", "deploys", "results"):
+        val = capped.get(key)
+        if isinstance(val, list) and len(val) > 10:
+            dropped_count += len(val) - 10
+            capped[key] = val[:10]
+
+    if dropped_count == 0:
+        dropped_count = max(1, (orig_bytes - MAX_TOOL_RESULT_CHARS) // 100)
+
+    capped["truncated"] = True
+    capped["dropped_count"] = dropped_count
+    capped["hint"] = (
+        f"Tool '{tool_name}' exceeded {MAX_TOOL_RESULT_CHARS} chars ({orig_bytes} bytes). "
+        "Narrow by severity (ERROR/WARN) or shorter window_min (max 1 retry allowed)."
+    )
+    return capped, True, dropped_count, orig_bytes
+
+
 async def _execute_traced_tool(
     turn: int,
     tool_name: str,
     tool_args: dict[str, Any],
     mode: str,
+    enforce_cap: bool | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Execute one tool inside a gen_ai.execute_tool span and return (result, trace_entry)."""
+    """Execute one tool inside a gen_ai.execute_tool span with central wrapper cap telemetry."""
     t0 = time.perf_counter()
     desc = TOOL_DESCRIPTIONS.get(tool_name, "")
+    cap_active = (mode == "fixed") if enforce_cap is None else enforce_cap
     with start_tool_span(tool_name=tool_name, tool_args=tool_args, description=desc) as span:
-        result = await execute_tool_async(tool_name, tool_args, mode=mode)
+        raw_result = await execute_tool_async(tool_name, tool_args, mode=mode)
+        result, truncated, dropped_count, orig_bytes = _apply_wrapper_cap(
+            tool_name, raw_result, enforce_cap=cap_active
+        )
         duration_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         if span is not None:
+            set_span_attr(span, "gen_ai.tool.original_bytes", orig_bytes)
             set_span_attr(span, "gen_ai.tool.output_bytes", len(json.dumps(result, default=str)))
+            set_span_attr(span, "gen_ai.tool.truncated", truncated)
+            set_span_attr(span, "gen_ai.tool.dropped_count", dropped_count)
             if isinstance(result, dict) and result.get("error"):
                 set_span_attr(span, "gen_ai.tool.error", str(result["error"]))
 
@@ -135,6 +175,8 @@ async def _execute_traced_tool(
         "tool": tool_name,
         "args": tool_args,
         "duration_ms": duration_ms,
+        "truncated": truncated,
+        "dropped_count": dropped_count,
         "result_preview": _preview_result(result),
     }
     return result, trace_entry
