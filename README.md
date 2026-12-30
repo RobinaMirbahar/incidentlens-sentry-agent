@@ -125,3 +125,7 @@ incidentlens-sentry-agent/
 ## License
 
 MIT License. See [LICENSE](LICENSE) for details.
+
+---
+
+⭐ Star this repo if you found it useful! 🐛 Found a bug? [Report it here](https://github.com/RobinaMirbahar/incidentlens-sentry-agent/issues) · 🍌 Check out the new Nano Banana project: [embroidery-samurai-nano-banana-veo](https://github.com/RobinaMirbahar/embroidery-samurai-nano-banana-veo)
